@@ -2,10 +2,16 @@ package org.opentripplanner.raptor.rangeraptor.path;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
+import java.util.stream.Stream;
 import javax.annotation.Nullable;
 import org.opentripplanner.raptor.api.model.RaptorAccessEgress;
+import org.opentripplanner.raptor.api.path.AccessPathLeg;
+import org.opentripplanner.raptor.api.path.EgressPathLeg;
+import org.opentripplanner.raptor.api.path.PathLeg;
 import org.opentripplanner.raptor.api.path.RaptorPath;
+import org.opentripplanner.raptor.api.path.TransitPathLeg;
 import org.opentripplanner.raptor.api.view.ArrivalView;
 import org.opentripplanner.raptor.path.Path;
 import org.opentripplanner.raptor.rangeraptor.debug.DebugHandlerFactory;
@@ -53,6 +59,16 @@ public class DestinationArrivalPaths<T extends RaptorTripSchedule> {
   private final PathMapper<T> pathMapper;
   private final DebugHandler<RaptorPath<?>> debugPathHandler;
   private final RaptorStopNameResolver stopNameResolver;
+
+  /**
+   * Request-local candidate used by {@link #qualify(int, int, int, int, int)}. The Pareto set
+   * only reads this value while qualifying it and never stores it, so reusing one instance avoids
+   * allocating a full {@link Path} for every heuristic candidate. Debug mode keeps the old
+   * immutable path because its listener may retain the rejected value.
+   */
+  @Nullable
+  private final MutableDummyPath<T> reusableDummyPath;
+
   private boolean reachedCurrentRound = false;
   private int iterationDepartureTime = -1;
 
@@ -66,6 +82,37 @@ public class DestinationArrivalPaths<T extends RaptorTripSchedule> {
     RaptorStopNameResolver stopNameResolver,
     WorkerLifeCycle lifeCycle
   ) {
+    this(
+      paretoComparator,
+      transitCalculator,
+      costCalculator,
+      slackProvider,
+      pathMapper,
+      debugHandlerFactory,
+      stopNameResolver,
+      lifeCycle,
+      false
+    );
+  }
+
+  /**
+   * Create a destination path collector.
+   *
+   * @param scalarOnlyComparator {@code true} only when the comparator reads the scalar RaptorPath
+   *     criteria. The reusable qualification candidate does not contain path legs. Callers using
+   *     an arbitrary comparator must leave this {@code false} and use the immutable dummy path.
+   */
+  public DestinationArrivalPaths(
+    ParetoComparator<RaptorPath<T>> paretoComparator,
+    RaptorTransitCalculator<T> transitCalculator,
+    @Nullable RaptorCostCalculator<T> costCalculator,
+    SlackProvider slackProvider,
+    PathMapper<T> pathMapper,
+    DebugHandlerFactory<T> debugHandlerFactory,
+    RaptorStopNameResolver stopNameResolver,
+    WorkerLifeCycle lifeCycle,
+    boolean scalarOnlyComparator
+  ) {
     this.paths = ParetoSet.of(paretoComparator, debugHandlerFactory.paretoSetDebugPathListener());
     this.transitCalculator = transitCalculator;
     this.costCalculator = costCalculator;
@@ -73,6 +120,8 @@ public class DestinationArrivalPaths<T extends RaptorTripSchedule> {
     this.pathMapper = pathMapper;
     this.debugPathHandler = debugHandlerFactory.debugPathArrival();
     this.stopNameResolver = stopNameResolver;
+    this.reusableDummyPath =
+      scalarOnlyComparator && debugPathHandler == null ? new MutableDummyPath<>() : null;
     lifeCycle.onPrepareForNextRound(round -> clearReachedCurrentRoundFlag());
     lifeCycle.onSetupIteration(this::setRangeRaptorIterationDepartureTime);
   }
@@ -128,6 +177,17 @@ public class DestinationArrivalPaths<T extends RaptorTripSchedule> {
     int cost,
     int c2
   ) {
+    if (reusableDummyPath != null) {
+      reusableDummyPath.set(
+        iterationDepartureTime,
+        departureTime,
+        arrivalTime,
+        numberOfTransfers,
+        cost,
+        c2
+      );
+      return paths.qualify(reusableDummyPath);
+    }
     return paths.qualify(
       Path.dummyPath(
         iterationDepartureTime,
@@ -138,6 +198,123 @@ public class DestinationArrivalPaths<T extends RaptorTripSchedule> {
         c2
       )
     );
+  }
+
+  /**
+   * A request-local, allocation-free representation of a path used only while a Pareto candidate
+   * is compared. It deliberately exposes no legs; the built-in path comparators only inspect the
+   * scalar criteria below. Debug mode uses the regular immutable {@link Path} instead.
+   */
+  private static final class MutableDummyPath<S extends RaptorTripSchedule> implements
+    RaptorPath<S> {
+
+    private int iterationDepartureTime;
+    private int startTime;
+    private int endTime;
+    private int numberOfTransfers;
+    private int c1;
+    private int c2;
+
+    void set(
+      int iterationDepartureTime,
+      int startTime,
+      int endTime,
+      int numberOfTransfers,
+      int c1,
+      int c2
+    ) {
+      this.iterationDepartureTime = iterationDepartureTime;
+      this.startTime = startTime;
+      this.endTime = endTime;
+      this.numberOfTransfers = numberOfTransfers;
+      this.c1 = c1;
+      this.c2 = c2;
+    }
+
+    @Override
+    public int rangeRaptorIterationDepartureTime() {
+      return iterationDepartureTime;
+    }
+
+    @Override
+    public int startTime() {
+      return startTime;
+    }
+
+    @Override
+    public int startTimeInclusivePenalty() {
+      return startTime;
+    }
+
+    @Override
+    public int endTime() {
+      return endTime;
+    }
+
+    @Override
+    public int endTimeInclusivePenalty() {
+      return endTime;
+    }
+
+    @Override
+    public int numberOfTransfers() {
+      return numberOfTransfers;
+    }
+
+    @Override
+    public int numberOfTransfersExAccessEgress() {
+      return 0;
+    }
+
+    @Override
+    public int c1() {
+      return c1;
+    }
+
+    @Override
+    public int c2() {
+      return c2;
+    }
+
+    @Override
+    public AccessPathLeg<S> accessLeg() {
+      return null;
+    }
+
+    @Override
+    public EgressPathLeg<S> egressLeg() {
+      return null;
+    }
+
+    @Override
+    public List<Integer> listStops() {
+      return List.of();
+    }
+
+    @Override
+    public int waitTime() {
+      return 0;
+    }
+
+    @Override
+    public Stream<PathLeg<S>> legStream() {
+      return Stream.empty();
+    }
+
+    @Override
+    public Stream<TransitPathLeg<S>> transitLegs() {
+      return Stream.empty();
+    }
+
+    @Override
+    public String toStringDetailed(RaptorStopNameResolver stopNameResolver) {
+      return toString();
+    }
+
+    @Override
+    public String toString(RaptorStopNameResolver stopNameResolver) {
+      return "MutableDummyPath{" + startTime + "->" + endTime + "}";
+    }
   }
 
   public Collection<RaptorPath<T>> listPaths() {

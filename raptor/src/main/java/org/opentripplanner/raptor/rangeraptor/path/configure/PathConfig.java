@@ -39,19 +39,33 @@ public class PathConfig<T extends RaptorTripSchedule> {
   public DestinationArrivalPaths<T> createDestArrivalPathsStdSearch() {
     return createDestArrivalPaths(
       ParetoSetCost.NONE,
-      createPathParetoComparator(ParetoSetCost.NONE, DominanceFunction.noop())
+      createPathParetoComparator(ParetoSetCost.NONE, DominanceFunction.noop()),
+      true
     );
   }
 
   /**
    * Create a new {@link DestinationArrivalPaths}.
    * @param costConfig Supported configurations of c1, c2 and relaxed cost(c1).
-   * @param c2Comp c2 comparator function to be used in the pareto set criteria. If c2 comparator is null
-   *               then no c2 comparison will be used.
+   * @param comparator comparator function to be used in the pareto set criteria.
    */
   public DestinationArrivalPaths<T> createDestArrivalPaths(
     ParetoSetCost costConfig,
     ParetoComparator<RaptorPath<T>> comparator
+  ) {
+    return createDestArrivalPaths(costConfig, comparator, false);
+  }
+
+  /**
+   * Create a destination path collector with an explicitly declared comparator contract.
+   *
+   * @param scalarOnlyComparator set to true only for comparators that read scalar path criteria
+   *     and never inspect path legs or stop lists
+   */
+  public DestinationArrivalPaths<T> createDestArrivalPaths(
+    ParetoSetCost costConfig,
+    ParetoComparator<RaptorPath<T>> comparator,
+    boolean scalarOnlyComparator
   ) {
     return new DestinationArrivalPaths<>(
       comparator,
@@ -61,7 +75,8 @@ public class PathConfig<T extends RaptorTripSchedule> {
       createPathMapper(costConfig.useC1()),
       ctx.debugFactory(),
       ctx.stopNameResolver(),
-      ctx.lifeCycle()
+      ctx.lifeCycle(),
+      scalarOnlyComparator
     );
   }
 
