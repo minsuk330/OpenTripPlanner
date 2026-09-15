@@ -1,5 +1,6 @@
 package org.opentripplanner.routing.algorithm.raptoradapter.transit.request;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -9,6 +10,7 @@ import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,8 +27,10 @@ import org.opentripplanner.transit.model.network.RoutingTripPattern;
 import org.opentripplanner.transit.model.network.StopPattern;
 import org.opentripplanner.transit.model.network.TripPattern;
 import org.opentripplanner.transit.model.network.grouppriority.TransitGroupPriorityService;
+import org.opentripplanner.transit.model.site.RegularStop;
 import org.opentripplanner.transit.model.timetable.ScheduledTripTimes;
 import org.opentripplanner.transit.model.timetable.TripTimes;
+import org.opentripplanner.transit.service.SiteRepositoryMock;
 import org.opentripplanner.utils.time.ServiceDateUtils;
 
 public class RaptorRoutingRequestTransitDataCreatorTest {
@@ -169,6 +173,101 @@ public class RaptorRoutingRequestTransitDataCreatorTest {
     assertFalse(iterator.hasNext());
   }
 
+  @Test
+  public void testCreateTripPatternsPerStop() {
+    var model = TransitRepositoryForTest.of();
+    var stopA = model.stop("stop-A", 0, 0).build();
+    var stopB = model.stop("stop-B", 0, 0).build();
+    var stopWithoutPatterns = model.stop("stop-without-patterns", 0, 0).build();
+    var tripPatternA = createTripPattern(TP_ID_1, List.of(stopA, stopA, stopB));
+    var tripPatternB = createTripPattern(TP_ID_2, List.of(stopB, stopA));
+    var serviceDate = LocalDate.of(2025, 10, 10);
+    var tripTimes = List.of(createTripTimesForTest("00:00 01:00 02:00"));
+    var patternForDates = List.of(
+      new TripPatternForDates(
+        tripPatternA,
+        new TripPatternForDate[] {
+          new TripPatternForDate(tripPatternA, tripTimes, List.of(), serviceDate),
+        },
+        new int[] { 0 },
+        allStops(),
+        allStops(),
+        0
+      ),
+      new TripPatternForDates(
+        tripPatternB,
+        new TripPatternForDate[] {
+          new TripPatternForDate(tripPatternB, tripTimes, List.of(), serviceDate),
+        },
+        new int[] { 0 },
+        allStops(),
+        allStops(),
+        0
+      )
+    );
+    var subject = new RaptorRoutingRequestTransitDataCreator(
+      new RaptorTransitData(
+        Map.of(),
+        List.of(),
+        null,
+        new SiteRepositoryMock(List.of(stopA, stopB, stopWithoutPatterns)),
+        null,
+        null,
+        null,
+        null
+      ),
+      ZonedDateTime.of(serviceDate, LocalTime.MIDNIGHT, ZoneIds.UTC)
+    );
+
+    var result = subject.createTripPatternsPerStop(patternForDates);
+
+    assertArrayEquals(
+      new int[] {
+        tripPatternA.patternIndex(),
+        tripPatternA.patternIndex(),
+        tripPatternB.patternIndex(),
+      },
+      result.get(stopA.getIndex())
+    );
+    assertArrayEquals(
+      new int[] { tripPatternA.patternIndex(), tripPatternB.patternIndex() },
+      result.get(stopB.getIndex())
+    );
+    assertArrayEquals(new int[0], result.get(stopWithoutPatterns.getIndex()));
+  }
+
+  @Test
+  public void testCreateTripPatternsPerStopWithNoPatterns() {
+    var model = TransitRepositoryForTest.of();
+    var stopA = model.stop("stop-A-empty", 0, 0).build();
+    var stopB = model.stop("stop-B-empty", 0, 0).build();
+    var subject = new RaptorRoutingRequestTransitDataCreator(
+      new RaptorTransitData(
+        Map.of(),
+        List.of(),
+        null,
+        new SiteRepositoryMock(List.of(stopA, stopB)),
+        null,
+        null,
+        null,
+        null
+      ),
+      ZonedDateTime.of(LocalDate.of(2025, 10, 10), LocalTime.MIDNIGHT, ZoneIds.UTC)
+    );
+
+    var result = subject.createTripPatternsPerStop(List.of());
+
+    assertEquals(2, result.size());
+    assertArrayEquals(new int[0], result.get(stopA.getIndex()));
+    assertArrayEquals(new int[0], result.get(stopB.getIndex()));
+  }
+
+  private static BitSet allStops() {
+    var bitSet = new BitSet(2);
+    bitSet.set(0, 2);
+    return bitSet;
+  }
+
   private static TripPatternForDates findTripPatternForDate(
     int patternIndex,
     List<TripPatternForDates> list
@@ -181,27 +280,34 @@ public class RaptorRoutingRequestTransitDataCreatorTest {
   }
 
   private TripTimes createTripTimesForTest() {
+    return createTripTimesForTest("00:00 02:00");
+  }
+
+  private TripTimes createTripTimesForTest(String departureTimes) {
     return ScheduledTripTimes.of()
       .withTrip(TransitRepositoryForTest.trip("Test").build())
-      .withDepartureTimes("00:00 02:00")
+      .withDepartureTimes(departureTimes)
       .build();
   }
 
-  /**
-   * Utility function to create bare minimum of valid StopTime
-   *
-   * @return StopTime instance
-   */
-  private static StopTime createStopTime() {
-    var st = new StopTime();
-    st.setStop(TEST_MODEL.stop("Stop:1", 0.0, 0.0).build());
-    return st;
+  private static RoutingTripPattern createTripPattern(FeedScopedId id) {
+    var stopA = TEST_MODEL.stop("Stop:1", 0.0, 0.0).build();
+    var stopB = TEST_MODEL.stop("Stop:2", 0.0, 0.0).build();
+    return createTripPattern(id, List.of(stopA, stopB));
   }
 
-  private static RoutingTripPattern createTripPattern(FeedScopedId id) {
+  private static RoutingTripPattern createTripPattern(FeedScopedId id, List<RegularStop> stops) {
+    var stopTimes = stops
+      .stream()
+      .map(stop -> {
+        var stopTime = new StopTime();
+        stopTime.setStop(stop);
+        return stopTime;
+      })
+      .toList();
     return TripPattern.of(id)
       .withRoute(TransitRepositoryForTest.route("1").withMode(TransitMode.BUS).build())
-      .withStopPattern(new StopPattern(List.of(createStopTime(), createStopTime())))
+      .withStopPattern(new StopPattern(stopTimes))
       .build()
       .getRoutingTripPattern();
   }

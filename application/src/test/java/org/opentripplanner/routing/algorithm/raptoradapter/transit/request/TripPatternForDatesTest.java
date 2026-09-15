@@ -18,6 +18,7 @@ import org.opentripplanner.transit.model.network.Route;
 import org.opentripplanner.transit.model.network.RoutingTripPattern;
 import org.opentripplanner.transit.model.network.StopPattern;
 import org.opentripplanner.transit.model.network.TripPattern;
+import org.opentripplanner.transit.model.site.RegularStop;
 import org.opentripplanner.transit.model.timetable.FrequencyEntry;
 import org.opentripplanner.transit.model.timetable.ScheduledTripTimes;
 import org.opentripplanner.transit.model.timetable.Trip;
@@ -64,7 +65,83 @@ class TripPatternForDatesTest {
     assertTrue(result.empty());
   }
 
+  @Test
+  void departureTimeDeltaIsExact() {
+    var subject = getTestSubjectWithExactFrequency();
+
+    assertEquals(0, subject.arrivalTime(0, 0));
+    assertEquals(0, subject.departureTime(0, 0));
+    assertEquals(300, subject.arrivalTime(1, 0));
+    assertEquals(300, subject.departureTime(1, 0));
+  }
+
+  @Test
+  void largeDepartureDeltaUsesExactFallback() {
+    var subject = getTestSubjectWithExactFrequency(40_000);
+
+    assertEquals(0, subject.departureTime(0, 0));
+    assertEquals(300, subject.arrivalTime(1, 0));
+    assertEquals(40_000, subject.departureTime(1, 0));
+  }
+
+  @Test
+  void fallbackKeepsValuesWrittenAtLaterStopsOfEarlierTrips() {
+    var testModel = TransitRepositoryForTest.of();
+    var stop1 = testModel.stop("FEED:FALLBACK_STOP1", 0, 0).build();
+    var stop2 = testModel.stop("FEED:FALLBACK_STOP2", 0, 0).build();
+    var stopPattern = new StopPattern(
+      List.of(stopTime(stop1, 0, 0, 0), stopTime(stop2, 300, 300, 1))
+    );
+    var tripPattern = TripPattern.of(FeedScopedIdForTestFactory.id("FALLBACK_PATTERN"))
+      .withRoute(ROUTE)
+      .withStopPattern(stopPattern)
+      .build()
+      .getRoutingTripPattern();
+    var deduplicator = new Deduplicator();
+    var firstTrip = TransitRepositoryForTest.trip("fallback-1").withRoute(ROUTE).build();
+    var secondTrip = TransitRepositoryForTest.trip("fallback-2").withRoute(ROUTE).build();
+    var firstTripTimes = TripTimesFactory.tripTimes(
+      firstTrip,
+      List.of(stopTime(stop1, 0, 0, 0), stopTime(stop2, 300, 300, 1)),
+      deduplicator
+    );
+    var secondTripTimes = TripTimesFactory.tripTimes(
+      secondTrip,
+      List.of(stopTime(stop1, 600, 40_000, 0), stopTime(stop2, 900, 900, 1)),
+      deduplicator
+    );
+    var boardingAndAlightingPossible = new BitSet(2);
+    boardingAndAlightingPossible.set(0, 2);
+
+    var subject = new TripPatternForDates(
+      tripPattern,
+      new TripPatternForDate[] {
+        new TripPatternForDate(
+          tripPattern,
+          List.of(firstTripTimes, secondTripTimes),
+          List.of(),
+          SERVICE_DATE
+        ),
+      },
+      new int[] { 0 },
+      boardingAndAlightingPossible,
+      boardingAndAlightingPossible,
+      0
+    );
+
+    // The second trip's first stop forces promotion at index 1. Index 2 was
+    // already written for the first trip and must survive the promotion.
+    assertEquals(0, subject.departureTime(0, 0));
+    assertEquals(40_000, subject.departureTime(0, 1));
+    assertEquals(300, subject.departureTime(1, 0));
+    assertEquals(900, subject.departureTime(1, 1));
+  }
+
   private static TripPatternForDates getTestSubjectWithExactFrequency() {
+    return getTestSubjectWithExactFrequency(300);
+  }
+
+  private static TripPatternForDates getTestSubjectWithExactFrequency(int stop2DepartureTime) {
     var testModel = TransitRepositoryForTest.of();
     var stop1 = testModel.stop("FEED:STOP1", 0, 0).build();
     var stop2 = testModel.stop("FEED:STOP2", 0, 0).build();
@@ -77,7 +154,7 @@ class TripPatternForDatesTest {
     var stopTime2 = new StopTime();
     stopTime2.setStop(stop2);
     stopTime2.setArrivalTime(300);
-    stopTime2.setDepartureTime(300);
+    stopTime2.setDepartureTime(stop2DepartureTime);
     stopTime2.setStopSequence(1);
     StopPattern stopPattern = new StopPattern(List.of(stopTime1, stopTime2));
     RoutingTripPattern tripPattern = TripPattern.of(FeedScopedIdForTestFactory.id("P1"))
@@ -114,5 +191,19 @@ class TripPatternForDatesTest {
       boardingAndAlightingPossible,
       0
     );
+  }
+
+  private static StopTime stopTime(
+    RegularStop stop,
+    int arrivalTime,
+    int departureTime,
+    int sequence
+  ) {
+    var stopTime = new StopTime();
+    stopTime.setStop(stop);
+    stopTime.setArrivalTime(arrivalTime);
+    stopTime.setDepartureTime(departureTime);
+    stopTime.setStopSequence(sequence);
+    return stopTime;
   }
 }

@@ -211,7 +211,11 @@ public class McRangeRaptorConfig<T extends RaptorTripSchedule> {
 
   private DestinationArrivalPaths<T> createDestinationArrivalPaths() {
     if (paths == null) {
-      paths = pathConfig.createDestArrivalPaths(resolveCostConfig(), createPathParetoComparator());
+      paths = pathConfig.createDestArrivalPaths(
+        resolveCostConfig(),
+        createPathParetoComparator(),
+        true
+      );
     }
     return paths;
   }
